@@ -39,6 +39,40 @@ def _duration(path: str) -> float:
         raise SystemExit(f"merge_av: could not read duration of {path}: {out.stderr.strip()[:200]}")
 
 
+def plan_mux(
+    video_dur: float,
+    audio_dur: float,
+    video_path: str,
+    audio_path: str,
+    out_path: str,
+    tol: float = 1.0,
+) -> tuple[list[str] | None, str | None]:
+    """Compute the ffmpeg mux command or return (None, error_message) if gap > tol."""
+    gap = audio_dur - video_dur
+    if gap > tol:
+        msg = (
+            f"\nmerge_av: REFUSING TO MERGE — video ({video_dur:.2f}s) is {gap:.2f}s "
+            f"shorter than audio ({audio_dur:.2f}s).\n"
+            f"Clone-padding that gap would produce a FROZEN-FRAME video.\n"
+            f"Your render is too short: re-render the scene with duration >= "
+            f"{audio_dur:.1f}s (render a bit LONGER than the audio; -shortest trims the "
+            f"tail). Do NOT pad to hide a short render.\n"
+        )
+        return None, msg
+
+    if gap > 0:
+        vfilter = ["-filter_complex", f"[0:v]tpad=stop_mode=clone:stop_duration={tol}[v]",
+                   "-map", "[v]", "-map", "1:a"]
+        vcodec = ["-c:v", "h264_nvenc", "-b:v", "8000k", "-maxrate", "10000k", "-bufsize", "16000k"]
+    else:
+        vfilter = ["-map", "0:v", "-map", "1:a"]
+        vcodec = ["-c:v", "copy"]
+
+    cmd = ["ffmpeg", "-y", "-i", video_path, "-i", audio_path,
+           *vfilter, *vcodec, "-c:a", "aac", "-shortest", out_path]
+    return cmd, None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--video", required=True)
@@ -54,36 +88,13 @@ def main() -> int:
     gap = a - v
     print(f"merge_av: video={v:.2f}s  audio={a:.2f}s  gap={gap:+.2f}s")
 
-    if gap > args.tol:
+    cmd, err = plan_mux(v, a, args.video, args.audio, args.out, tol=args.tol)
+    if err is not None or cmd is None:
         # The video is meaningfully shorter than the audio. Padding here would
         # freeze the last frame for `gap` seconds — the exact bug. Refuse.
-        sys.stderr.write(
-            f"\nmerge_av: REFUSING TO MERGE — video ({v:.2f}s) is {gap:.2f}s "
-            f"shorter than audio ({a:.2f}s).\n"
-            f"Clone-padding that gap would produce a FROZEN-FRAME video.\n"
-            f"Your render is too short: re-render the scene with duration >= "
-            f"{a:.1f}s (render a bit LONGER than the audio; -shortest trims the "
-            f"tail). Do NOT pad to hide a short render.\n"
-        )
+        sys.stderr.write(err or "merge_av: refusing to merge\n")
         return 2
 
-    # Safe to merge. If the video is longer, -shortest trims it to the audio.
-    # If it's shorter by <= tol, pad only that tiny cushion so the last word of
-    # narration isn't clipped, then -shortest trims to the audio.
-    # STREAM-COPY the video whenever possible: muxing audio needs no video
-    # re-encode, and h264_nvenc at its default rate control was silently
-    # squashing 8Mbps masters down to ~2Mbps in the mux step. Only the
-    # tpad path (filtering = must re-encode) transcodes, at high bitrate.
-    if gap > 0:
-        vfilter = ["-filter_complex", f"[0:v]tpad=stop_mode=clone:stop_duration={args.tol}[v]",
-                   "-map", "[v]", "-map", "1:a"]
-        vcodec = ["-c:v", "h264_nvenc", "-b:v", "8000k", "-maxrate", "10000k", "-bufsize", "16000k"]
-    else:
-        vfilter = ["-map", "0:v", "-map", "1:a"]
-        vcodec = ["-c:v", "copy"]
-
-    cmd = ["ffmpeg", "-y", "-i", args.video, "-i", args.audio,
-           *vfilter, *vcodec, "-c:a", "aac", "-shortest", args.out]
     print("merge_av:", " ".join(cmd))
     r = subprocess.run(cmd)
     if r.returncode != 0:

@@ -6,6 +6,7 @@ GPU. Install the dependencies once (docs/SETUP.md), then:
 
     python eido.py bootstrap [--fresh]     # materialize node_modules from deno.lock
     python eido.py doctor                  # health check
+    python eido.py validate <scene.json>   # headless manifest validation
     python eido.py render <scene.json> [--probe]
 
 The containerized edition of this tool — Docker render image + the
@@ -133,6 +134,20 @@ def cmd_doctor(a):
     sys.exit(0 if ok else 1)
 
 
+def cmd_validate(a):
+    import validate_scene
+
+    report = validate_scene.validate_scene_file(a.scene, check_files=not a.no_fs)
+    for w in report.warnings:
+        print(f"[WARN] {w}")
+    for e in report.errors:
+        print(f"[FAIL] {e}", file=sys.stderr)
+    if report.ok:
+        print(f"[ok] {a.scene} passed validation")
+        sys.exit(0)
+    sys.exit(1)
+
+
 def cmd_render(a):
     cfg_host = os.path.abspath(a.scene)
     if not os.path.isfile(cfg_host):
@@ -174,6 +189,11 @@ def main():
 
     p = sub.add_parser("doctor", help="health check")
     p.set_defaults(fn=cmd_doctor)
+
+    p = sub.add_parser("validate", help="validate a scene manifest before GPU render")
+    p.add_argument("scene")
+    p.add_argument("--no-fs", action="store_true", help="skip checking referenced files on disk")
+    p.set_defaults(fn=cmd_validate)
 
     p = sub.add_parser("render", help="render a scene config on this machine")
     p.add_argument("scene")

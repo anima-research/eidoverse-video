@@ -29,7 +29,10 @@ Usage:
     python3 fetch_model.py --list-local        # catalog of local models (path + dims + preview)
     python3 fetch_model.py --build-previews     # pre-render cached previews for all local models (run once, GPU)
 """
-import requests
+try:
+    import requests
+except ImportError:
+    requests = None  # optional for offline/local-only helpers
 import json
 import os
 import sys
@@ -906,15 +909,19 @@ def _measure_glb(path):
         elif ext == ".glb":
             with open(path, "rb") as f:
                 header = f.read(12)
-                if header[:4] != b"glTF":
+                if len(header) < 12 or header[:4] != b"glTF":
                     return None
                 # version, total length
                 # JSON chunk header: length (4) + type (4)
                 chunk_hdr = f.read(8)
+                if len(chunk_hdr) < 8:
+                    return None
                 jlen, jtype = struct.unpack("<II", chunk_hdr)
                 if jtype != 0x4E4F534A:  # 'JSON'
                     return None
                 jbytes = f.read(jlen)
+                if len(jbytes) < jlen:
+                    return None
                 gltf = json.loads(jbytes.decode("utf-8"))
         else:
             return None
